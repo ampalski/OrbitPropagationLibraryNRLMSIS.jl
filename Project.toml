@@ -1,6 +1,6 @@
 name = "OrbitPropagationLibraryNRLMSIS"
 uuid = "13047893-382f-4339-b745-3678b5447bed"
-version = "0.1.0"
+version = "0.2.0"
 authors = ["Andrew Palski"]
 
 [deps]
