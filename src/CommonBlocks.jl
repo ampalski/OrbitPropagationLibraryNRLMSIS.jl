@@ -45,6 +45,8 @@ mutable struct LPOLY{T<:Real}
     S2TLOC::T
     C3TLOC::T
     S3TLOC::T
+    CLONG::T
+    SLONG::T
     DAY::T
     DF::T
     DFA::T

@@ -150,11 +150,7 @@ end
 
     # Verify _globe7! and _glob7s do not mutate caller-supplied parameter vectors even on edge entries
     inp = getMsisInput(jd, 260.0, 55.0, 45.0; switches = sw)
-    lpoly = OrbitPropagationLibraryNRLMSIS.LPOLY{Float64}(
-        zeros(OrbitPropagationLibraryNRLMSIS.MMatrix{9, 4, Float64}),
-        0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
-        zeros(OrbitPropagationLibraryNRLMSIS.MVector{4, Float64}), 0.0,
-    )
+    lpoly = getMsisWorkspace().lpoly
     OrbitPropagationLibraryNRLMSIS._setLpoly!(lpoly, inp)
 
     p_edge = copy(OrbitPropagationLibraryNRLMSIS.PT)
@@ -166,4 +162,65 @@ end
     ps_edge[100] = 0.0
     @test isfinite(OrbitPropagationLibraryNRLMSIS._glob7s(ps_edge, inp, lpoly))
     @test ps_edge[100] == 0.0
+end
+
+@testset "Workspace reuse and zero-allocation hot paths" begin
+    jd, _ = datevec2jdate([2020.0, 2, 23, 6, 30, 0])
+    ws = getMsisWorkspace()
+    out = getMsisOutput()
+
+    # Exact parity between fresh workspace and reused workspace across regimes
+    for (lat, lon, alt) in ((55.0, 45.0, 50.0), (55.0, 45.0, 100.0), (-25.0, 120.0, 260.0), (10.0, -70.0, 550.0))
+        @test getDensity(jd, lat, lon, alt, ws) == getDensity(jd, lat, lon, alt)
+        inp = getMsisInput(jd, alt, lat, lon)
+        out_fresh = getMsisOutput()
+        gtd7d!(out_fresh, inp)
+        gtd7d!(out, inp, ws)
+        @test out.D == out_fresh.D
+        @test out.T == out_fresh.T
+    end
+
+    # Zero heap allocations on preallocated hot paths
+    function _check_zero_alloc(jd, ws, out)
+        sw_m1 = getMsisSwitches()
+        sw_m1.SW[9] = -1
+        inp50 = getMsisInput(jd, 50.0, 55.0, 45.0)
+        inp100 = getMsisInput(jd, 100.0, 55.0, 45.0)
+        inp260 = getMsisInput(jd, 260.0, 55.0, 45.0)
+        inp260_m1 = getMsisInput(jd, 260.0, 55.0, 45.0; switches = sw_m1)
+        inp550 = getMsisInput(jd, 550.0, 55.0, 45.0)
+
+        # Warmup
+        getF107(jd); getF107a(jd); getApAvg(jd); getAp(jd); getApInput(jd)
+        gtd7d!(out, inp50, ws)
+        gtd7d!(out, inp100, ws)
+        gtd7d!(out, inp260, ws)
+        gtd7d!(out, inp260_m1, ws)
+        gtd7d!(out, inp550, ws)
+
+        return (
+            f107 = @allocated(getF107(jd)),
+            f107a = @allocated(getF107a(jd)),
+            ap_avg = @allocated(getApAvg(jd)),
+            ap = @allocated(getAp(jd)),
+            ap_in = @allocated(getApInput(jd)),
+            gtd50 = @allocated(gtd7d!(out, inp50, ws)),
+            gtd100 = @allocated(gtd7d!(out, inp100, ws)),
+            gtd260 = @allocated(gtd7d!(out, inp260, ws)),
+            gtd260_m1 = @allocated(gtd7d!(out, inp260_m1, ws)),
+            gtd550 = @allocated(gtd7d!(out, inp550, ws)),
+        )
+    end
+
+    allocs = _check_zero_alloc(jd, ws, out)
+    @test allocs.f107 == 0
+    @test allocs.f107a == 0
+    @test allocs.ap_avg == 0
+    @test allocs.ap == 0
+    @test allocs.ap_in == 0
+    @test allocs.gtd50 == 0
+    @test allocs.gtd100 == 0
+    @test allocs.gtd260 == 0
+    @test allocs.gtd260_m1 == 0
+    @test allocs.gtd550 == 0
 end

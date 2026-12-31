@@ -35,9 +35,8 @@ ADAPTED FROM NUMERICAL RECIPES BY PRESS ET AL
          >= 1E30 SIGNAL SIGNAL SECOND DERIVATIVE ZERO
 * Y2: OUTPUT ARRAY OF SECOND DERIVATIVES
 """
-function _spline!(y2, x, y, n::Int, yp1::Real, ypn::Real)
+function _spline!(y2, x, y, n::Int, yp1::Real, ypn::Real, u)
     T = eltype(y2)
-    u = zeros(T, n)
     if yp1 > 0.99e30
         y2[1] = zero(T)
         u[1] = zero(T)
@@ -56,8 +55,6 @@ function _spline!(y2, x, y, n::Int, yp1::Real, ypn::Real)
             ) / (x[i + 1] - x[i - 1]) - sig * u[i - 1]
         ) / p
     end
-    # @info "y2 $y2"
-    # @info "u $u"
 
     if ypn > 0.99e30
         qn = zero(T)
@@ -75,6 +72,10 @@ function _spline!(y2, x, y, n::Int, yp1::Real, ypn::Real)
     end
 
     return nothing
+end
+
+function _spline!(y2, x, y, n::Int, yp1::Real, ypn::Real)
+    return _spline!(y2, x, y, n, yp1, ypn, zeros(eltype(y2), n))
 end
 
 """

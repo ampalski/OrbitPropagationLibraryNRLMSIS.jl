@@ -210,4 +210,28 @@ using ForwardDiff
             )
         end
     end
+
+    @testset "Workspace API with ForwardDiff" begin
+        ws_f64 = getMsisWorkspace(Float64)
+        # Passing a Float64 workspace into a Dual getDensity call promotes cleanly
+        f_ws = a -> getDensity(jd, lat0, lon0, a, ws_f64)
+        @test isapprox(
+            ForwardDiff.derivative(f_ws, alt0),
+            ForwardDiff.derivative(a -> getDensity(jd, lat0, lon0, a), alt0);
+            rtol = 1.0e-12,
+        )
+
+        # Typed Dual workspace directly with gtd7d!
+        f_ws_typed = a -> begin
+            ws_d = getMsisWorkspace(typeof(a))
+            inp = getMsisInput(jd, a, lat0, lon0)
+            gtd7d!(ws_d.output, inp, ws_d)
+            return ws_d.output.D[6]
+        end
+        @test isapprox(
+            ForwardDiff.derivative(f_ws_typed, alt0),
+            ForwardDiff.derivative(a -> getDensity(jd, lat0, lon0, a), alt0);
+            rtol = 1.0e-12,
+        )
+    end
 end
