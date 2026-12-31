@@ -12,15 +12,15 @@ OUTPUT VARIABLES:
    T(1) - EXOSPHERIC TEMPERATURE
    T(2) - TEMPERATURE AT ALT
 =#
-mutable struct OplMsis_Output
-    D::MVector{9, Float64}
-    T::MVector{2, Float64}
+mutable struct OplMsis_Output{T<:Real}
+    D::MVector{9, T}
+    T::MVector{2, T}
 end
 
-function getMsisOutput()
-    return OplMsis_Output(MVector{9, Float64}(undef), MVector{2, Float64}(undef))
+function getMsisOutput(::Type{T} = Float64) where {T<:Real}
+    return OplMsis_Output{T}(MVector{9, T}(undef), MVector{2, T}(undef))
 end
-export getDensity
+
 """
     density = getDensity(jd, lat, lon, alt)
 
@@ -31,24 +31,25 @@ density with anomalous oxygen.
 
 # Inputs
 - `jd::JulianDate`: Epoch, in OPLSOFA's JulianDate format.
-- `lat::Float64`: Geodetic latitude, in degrees
-- `lon::Float64`: Longitude, in degrees
-- `alt::Float64`: Altitude, in km
+- `lat::Real`: Geodetic latitude, in degrees
+- `lon::Real`: Longitude, in degrees
+- `alt::Real`: Altitude, in km
 
 # Output
-- `ρ::Float64`: Total, local atmospheric density, in kg/m^3
+- `ρ`: Total, local atmospheric density, in kg/m^3
 """
-function getDensity(jd::JulianDate, lat::Float64, lon::Float64, alt::Float64)
-    if lat > 90 || lat < -90
+function getDensity(jd::JulianDate, lat::Real, lon::Real, alt::Real)
+    if ceil(lat) > 90 || floor(lat) < -90
         error("Invalid latitude value, must be between -90 and 90 degrees")
     end
     lon = lon - 360.0 * round(lon / 360, RoundNearest)
-    if alt < 0
+    if floor(alt) < 0
         error("Positive altitudes are required")
     end
-    if alt > 1000.0
+    T = promote_type(Float64, eltype(jd), typeof(lat), typeof(lon), typeof(alt))
+    if ceil(alt) > 1000
         # TODO: determine if there's a better cutoff
-        return 0.0
+        return zero(T)
     end
 
     switches = getMsisSwitches()
@@ -60,7 +61,7 @@ function getDensity(jd::JulianDate, lat::Float64, lon::Float64, alt::Float64)
     # input.f107a = 71.1
     # input.ap = 4.2
     #
-    output = getMsisOutput()
+    output = getMsisOutput(T)
 
     gtd7d!(output, input)
 

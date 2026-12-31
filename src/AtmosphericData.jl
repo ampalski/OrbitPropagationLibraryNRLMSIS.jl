@@ -1,4 +1,3 @@
-export getF107
 function getF107(jd::JulianDate)
     mjd = _get_base_mjd(jd)
     if mjd < MIN_SW
@@ -11,10 +10,9 @@ function getF107(jd::JulianDate)
     if mjd > MAX_SW
         return SW[MAX_SW].f107
     end
-    return 0
+    return 0.0
 end
 
-export getF107a
 function getF107a(jd::JulianDate)
     mjd = _get_base_mjd(jd)
     if mjd < MIN_SW
@@ -27,10 +25,9 @@ function getF107a(jd::JulianDate)
     if mjd > MAX_SW
         return SW[MAX_SW].f107a
     end
-    return 0
+    return 0.0
 end
 
-export getApAvg
 function getApAvg(jd::JulianDate)
     mjd = _get_base_mjd(jd)
     if mjd < MIN_SW
@@ -43,15 +40,12 @@ function getApAvg(jd::JulianDate)
     if mjd > MAX_SW
         return SW[MAX_SW].ap_avg
     end
-    return 0
+    return 0.0
 end
 # getAp
 
-export getAp
 function getAp(jd::JulianDate)
-    usejd = jd isa JDate ?
-        sum(jdate_to_mjdate(jd).epoch) :
-        sum(deepcopy(jd).epoch)
+    usejd = sum(_to_mjdate(jd).epoch)
 
     basemjd = floor(Int, usejd)
     frac = usejd - basemjd
@@ -67,10 +61,10 @@ function getAp(jd::JulianDate)
     if basemjd > MAX_SW
         return SW[MAX_SW].ap[rfrac]
     end
+    return 0.0
 end
 # getApInput
 
-export getApInput
 function getApInput(jd::JulianDate)
     #=
     From the original Fortran, returns:
@@ -86,11 +80,10 @@ function getApInput(jd::JulianDate)
     C                    TO CURRENT TIME
     =#
 
-    usejd = jd isa JDate ?
-        sum(jdate_to_mjdate(jd).epoch) :
-        sum(deepcopy(jd).epoch)
+    usejd = sum(_to_mjdate(jd).epoch)
 
-    basemjd = Int(floor(usejd))
+    basemjd = floor(Int, usejd)
+    frac = usejd - basemjd
 
     if basemjd < MIN_SW + 3
         error("Invalid date, no data prior to 1957")
@@ -100,7 +93,6 @@ function getApInput(jd::JulianDate)
         basemjd = MAX_SW
     end
 
-    frac = usejd - basemjd
     rfrac = floor(Int, frac * 8) + 1
 
 

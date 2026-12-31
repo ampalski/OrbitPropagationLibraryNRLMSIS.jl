@@ -18,14 +18,12 @@ SWITCHES: The following is for test and special purposes:
          20 - ALL TN2 VAR           21 - ALL NLB VAR
          22 - ALL TN3 VAR           23 - TURBO SCALE HEIGHT VAR
 =#
-export OplMsis_Switches
 mutable struct OplMsis_Switches
     SW::MVector{25, Int}
     SWC::MVector{25, Int}
     IMR::Bool
 end
 
-export getMsisSwitches
 """
     switches = getMsisSwitches(; SW=SA[ones(Int, 25)...], SA[ones(Int, 25)...])
 
@@ -39,21 +37,75 @@ function getMsisSwitches(;
     return OplMsis_Switches(SW, SWC, IMR)
 end
 
-export OplMsis_Input
-mutable struct OplMsis_Input
+mutable struct OplMsis_Input{T<:Real, AP<:Union{T, SVector{7, T}}}
     iyd::Int # day of the year, integer between 1 and 365(366)
-    sec::Float64 # Number of seconds into the current day (UT)
-    alt::Float64 # Altitude, in km
-    lat::Float64 # Geodetic Latitude, in radians
-    long::Float64 # Longitude, in radians
-    stl::Float64 # Local apparent satellite time
-    f107a::Float64 # 81 day centered average of F10.7 flux data
-    f107::Float64 # Daily F10.7 flux for previous day
-    ap::Union{Float64, SVector{7, Float64}} # magnetic index (daily)
-    # or, when SW[9] = -1.0, the input Ap array
+    sec::T # Number of seconds into the current day (UT)
+    alt::T # Altitude, in km
+    lat::T # Geodetic Latitude, in degrees
+    long::T # Longitude, in degrees
+    stl::T # Local apparent solar time
+    f107a::T # 81 day centered average of F10.7 flux data
+    f107::T # Daily F10.7 flux for previous day
+    ap::AP # magnetic index (daily) or, when SW[9] = -1, the input Ap array
     mass::Int # mass number -- only density for selected gas is calculated.
     # 0 for temperature, 48 for all
     switches::OplMsis_Switches
+
+    function OplMsis_Input{T, AP}(
+            iyd::Int,
+            sec::T,
+            alt::T,
+            lat::T,
+            long::T,
+            stl::T,
+            f107a::T,
+            f107::T,
+            ap::AP,
+            mass::Int,
+            switches::OplMsis_Switches,
+        ) where {T<:Real, AP<:Union{T, SVector{7, T}}}
+        return new{T, AP}(
+            iyd, sec, alt, lat, long, stl, f107a, f107, ap, mass, switches
+        )
+    end
+end
+
+function OplMsis_Input(
+        iyd::Int,
+        sec::Real,
+        alt::Real,
+        lat::Real,
+        long::Real,
+        stl::Real,
+        f107a::Real,
+        f107::Real,
+        ap::Union{Real, AbstractVector{<:Real}},
+        mass::Int,
+        switches::OplMsis_Switches,
+    )
+    if ap isa AbstractVector && length(ap) != 7
+        throw(ArgumentError("ap vector must have length 7, got $(length(ap))"))
+    end
+    T = promote_type(
+        Float64,
+        typeof(sec), typeof(alt), typeof(lat), typeof(long),
+        typeof(stl), typeof(f107a), typeof(f107),
+        ap isa AbstractVector ? eltype(ap) : typeof(ap),
+    )
+    ap_T = ap isa AbstractVector ? SVector{7, T}(ap) : convert(T, ap)
+    return OplMsis_Input{T, typeof(ap_T)}(
+        iyd,
+        convert(T, sec),
+        convert(T, alt),
+        convert(T, lat),
+        convert(T, long),
+        convert(T, stl),
+        convert(T, f107a),
+        convert(T, f107),
+        ap_T,
+        mass,
+        switches,
+    )
 end
 
 #=
@@ -95,19 +147,18 @@ NOTES ON INPUT VARIABLES:
    to the 10.7 cm radio flux at the actual distance of the Earth
    from the Sun rather than the radio flux at 1 AU.
 =#
-export getMsisInput
 function getMsisInput(
         jd::JulianDate,
-        alt::Float64,
-        lat::Float64,
-        long::Float64;
+        alt::Real,
+        lat::Real,
+        long::Real;
         mass::Int = 48,
         switches::OplMsis_Switches = getMsisSwitches(),
     )
     jd = convert_jd(jd, :UT1)
     datevec = jdate2datevec(jd)
-    mjd = jdate_to_mjdate(jd)
-    _, mjd0 = datevec2jdate([datevec[1], 1, 1, 0, 0, 0], system = :UT1)
+    mjd = _to_mjdate(jd)
+    _, mjd0 = datevec2jdate(SA[floor(Int, datevec[1]), 1, 1, 0, 0, 0], system = :UT1)
     mjd_sum = sum(mjd.epoch)
     mjd0_sum = sum(mjd0.epoch)
 
@@ -136,7 +187,6 @@ function getMsisInput(
     return input
 end
 
-export gtd7d!
 """
     gtd7d!(output, input)
 
@@ -299,7 +349,6 @@ NOTES ON OUTPUT VARIABLES:
 
    To get current values of SW: CALL TRETRV(SW)
 =#
-export gtd7!
 """
     gtd7!(output, input)
 
@@ -311,53 +360,53 @@ export gtd7!
 # Outputs (in place)
 - `output::OplMsis_Output`: Output struct, best constructed with `getMsisOutput`
 """
-function gtd7!(output::OplMsis_Output, input::OplMsis_Input)
+function gtd7!(output::OplMsis_Output, input::OplMsis_Input{T}) where {T<:Real}
     MN3 = 5
     ZN3 = SA[32.5, 20.0, 15.0, 10.0, 0.0]
     MN2 = 4
     ZN2 = SA[72.5, 55.0, 45.0, 32.5]
     ZMIX = 62.5
 
-    gts3c = GTS3C(
-        0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
-        0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+    zT = zero(T)
+    gts3c = GTS3C{T}(
+        zT, zT, zT, zT, zT, zT, zT, zT, zT, zT,
+        zT, zT, zT, zT, zT, zT, zT
     )
-    meso7 = MESO7(
-        MVector{5}(zeros(5)), MVector{4}(zeros(4)),
-        MVector{5}(zeros(5)), MVector{2}(zeros(2)),
-        MVector{2}(zeros(2)), MVector{2}(zeros(2)),
+    meso7 = MESO7{T}(
+        zeros(MVector{5, T}), zeros(MVector{4, T}),
+        zeros(MVector{5, T}), zeros(MVector{2, T}),
+        zeros(MVector{2, T}), zeros(MVector{2, T}),
     )
-    dmix = DMIX(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
-    lpoly = LPOLY(
-        zeros(9, 4), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
-        0.0, 0.0, 0.0, 0.0, 0.0, zeros(4), 0.0
+    dmix = DMIX{T}(zT, zT, zT, zT, zT, zT, zT)
+    lpoly = LPOLY{T}(
+        zeros(MMatrix{9, 4, T}), zT, zT, zT, zT, zT, zT,
+        zT, zT, zT, zT, zT, zeros(MVector{4, T}), zT
     )
-    parmb = PARMB(0.0, 0.0)
+    parmb = PARMB{T}(zT, zT)
 
     # Latitude variation of gravity (none for SW[2] = 0)
-    xlat = input.lat
-    if input.switches.SW[2] == 0
-        xlat = 45.0
-    end
+    xlat = input.switches.SW[2] == 0 ? convert(T, 45.0) : input.lat
     _glatf!(parmb, xlat)
     xmm = PDM[5, 3]
 
     # Thermosphere/mesosphere (above zn2[1])
+    altt = max(input.alt, convert(T, ZN2[1]))
+    mss = (input.alt < ZMIX && input.mass > 0) ? 28 : input.mass
 
-    # Only calculate N2 in thermosphere if alt in mixed region
-    if input.alt < ZMIX && input.mass > 0
-        mss = 28
+    gts_input = if altt === input.alt && mss == input.mass
+        input
+    else
+        OplMsis_Input{T, typeof(input.ap)}(
+            input.iyd, input.sec, altt, input.lat, input.long, input.stl,
+            input.f107a, input.f107, input.ap, mss, input.switches,
+        )
     end
+    ds, ts = gts7!(gts_input, gts3c, meso7, dmix, lpoly, parmb)
+    DM28M = input.switches.IMR ? dmix.DM28 * 1.0e6 : dmix.DM28
 
-    # Only calculate thermosphere if altitude above zn2[1] in mesosphere
-    if input.alt > ZN2[1]
-        ds, ts = gts7!(input, gts3c, meso7, dmix, lpoly, parmb)
-
-        # if input.switches.IMR == 1
-        #     DM28M = dmix.DM28 * 1.0e6
-        # end
-        output.T[1] = ts[1]
-        output.T[2] = ts[2]
+    output.T[1] = ts[1]
+    output.T[2] = ts[2]
+    if input.alt >= ZN2[1]
         for i in 1:9
             output.D[i] = ds[i]
         end
@@ -377,7 +426,7 @@ function gtd7!(output::OplMsis_Output, input::OplMsis_Input)
     meso7.TN2[4] = PMA[1, 3] * PAVGM[3] /
         (
         1.0 - input.switches.SW[20] * input.switches.SW[22] *
-            _glob7s(view(PMA, :, 2), input, lpoly)
+            _glob7s(view(PMA, :, 3), input, lpoly)
     )
     meso7.TGN2[2] = PAVGM[9] * PMA[1, 10] * (
         1.0 + input.switches.SW[20] * input.switches.SW[22] *
@@ -385,11 +434,10 @@ function gtd7!(output::OplMsis_Output, input::OplMsis_Input)
     ) * meso7.TN2[4]^2 / (PMA[1, 3] * PAVGM[3])^2
     meso7.TN3[1] = meso7.TN2[4]
 
-    # Lower stratospher and troposphere
+    # Lower stratosphere and troposphere
     #     Temperature at nodes and gradients at end nodes
     #     Inverse temperature a linear function of spherical harmonics
-    #     Only calculate nodes if input changed
-    if !(input.alt > ZN3[1])
+    if input.alt < ZN3[1]
         meso7.TGN3[1] = meso7.TGN2[2]
         meso7.TN3[2] = PMA[1, 4] * PAVGM[4] /
             (1.0 - input.switches.SW[22] * _glob7s(view(PMA, :, 4), input, lpoly))
@@ -400,21 +448,21 @@ function gtd7!(output::OplMsis_Output, input::OplMsis_Input)
         meso7.TN3[5] = PMA[1, 7] * PAVGM[7] /
             (1.0 - input.switches.SW[22] * _glob7s(view(PMA, :, 7), input, lpoly))
         meso7.TGN3[2] = PMA[1, 8] * PAVGM[8] *
-            (1.0 - input.switches.SW[22] * _glob7s(view(PMA, :, 8), input, lpoly)) *
+            (1.0 + input.switches.SW[22] * _glob7s(view(PMA, :, 8), input, lpoly)) *
             meso7.TN3[5]^2 / (PMA[1, 7] * PAVGM[7])^2
     end
 
     if input.mass == 0
-        tz, dd = _densm(
+        tz, _ = _densm(
             input.alt, 1.0, 0.0, 0.0, MN3, ZN3, meso7.TN3,
             meso7.TGN3, MN2, ZN2, meso7.TN2, meso7.TGN2, parmb.RE, parmb.GSURF
         )
         output.T[2] = tz
-        return
+        return nothing
     end
 
     # Linear transition to full mixing below ZN2[1]
-    DMC = 0.0
+    DMC = zero(T)
     if input.alt > ZMIX
         DMC = 1.0 - (ZN2[1] - input.alt) / (ZN2[1] - ZMIX)
     end
@@ -424,7 +472,7 @@ function gtd7!(output::OplMsis_Output, input::OplMsis_Input)
     DMR = ds[3] / DM28M - 1.0
     tz, output.D[3] = _densm(
         input.alt, DM28M, xmm, 0.0, MN3, ZN3, meso7.TN3,
-        meso7.TGN3, MN2, ZN2, meso7.TN2, meso7.TGN2
+        meso7.TGN3, MN2, ZN2, meso7.TN2, meso7.TGN2, parmb.RE, parmb.GSURF
     )
     output.D[3] = output.D[3] * (1.0 + DMR * DMC)
 
@@ -469,10 +517,11 @@ function gtd7!(output::OplMsis_Output, input::OplMsis_Input)
                 40.0 * output.D[5] +
                 output.D[7] + 14.0 * output.D[8]
         )
-        if input.switches.IMR == 1
+        if input.switches.IMR
             output.D[6] /= 1000.0
         end
     end
+    output.T[2] = tz
 
     return nothing
 end
@@ -489,21 +538,21 @@ Thermospheric portion of NRLMSISE-00
 
 """
 function gts7!(
-        input::OplMsis_Input,
-        gts3c::GTS3C,
-        meso7::MESO7,
-        dmix::DMIX,
-        lpoly::LPOLY,
-        parmb::PARMB,
-    )
+        input::OplMsis_Input{RT},
+        gts3c::GTS3C{RT},
+        meso7::MESO7{RT},
+        dmix::DMIX{RT},
+        lpoly::LPOLY{RT},
+        parmb::PARMB{RT},
+    ) where {RT<:Real}
     MT = SA[48, 0, 4, 16, 28, 32, 40, 1, 49, 14, 17]
     ALTL = SA[200.0, 300.0, 160.0, 250.0, 240.0, 450.0, 320.0, 450.0]
     MN1 = 5
-    ZN1 = [120.0, 110, 100, 90, 72.5]
+    ZN1 = MVector{5, Float64}(120.0, 110.0, 100.0, 90.0, 72.5)
     DR = 1.72142e-2
     ALPHA = SA[-0.38, 0, 0, 0, 0.17, 0, -0.38, 0, 0]
-    D = MVector{9}(zeros(9))
-    T = MVector{2}(zeros(2))
+    D = zeros(MVector{9, RT})
+    T = zeros(MVector{2, RT})
 
     za = PDL[16, 2]
     ZN1[1] = za
@@ -516,7 +565,7 @@ function gts7!(
                 _globe7!(input, PT, lpoly)
         )
     else
-        Tinf = PTM[1] * PT[1]
+        Tinf = convert(RT, PTM[1] * PT[1])
     end
     T[1] = Tinf
 
@@ -527,7 +576,7 @@ function gts7!(
                 _globe7!(input, PS, lpoly)
         )
     else
-        g0 = PTM[4] * PS[1]
+        g0 = convert(RT, PTM[4] * PS[1])
     end
 
     TLB = PTM[2] * (
@@ -564,12 +613,11 @@ function gts7!(
     end
 
     if input.mass == 0
-        if input.switches.IMR
-            for i in 1:9
-                D[i] *= 1.0e6
-            end
-            D[6] /= 1000
-        end
+        z = abs(input.alt)
+        T[2], _ = _densu!(
+            z, 1.0, Tinf, TLB, 0.0, 0.0, T[2], PTM[6], gts3c.S,
+            MN1, ZN1, meso7.TN1, meso7.TGN1, parmb.RE, parmb.GSURF
+        )
         return (D, T)
     end
 

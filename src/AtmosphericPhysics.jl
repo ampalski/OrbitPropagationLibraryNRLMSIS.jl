@@ -12,13 +12,18 @@ function _densm(
         re, gsurf
     )
     zeta(zz, zl) = (zz - zl) * (re + zl) / (re + zz)
-    xs = MVector{10}(zeros(10))
-    ys = MVector{10}(zeros(10))
+    T = promote_type(
+        Float64, typeof(alt), typeof(d0), typeof(tz),
+        eltype(tn2), eltype(tn3), typeof(re), typeof(gsurf),
+    )
+    xs = zeros(MVector{10, T})
+    ys = zeros(MVector{10, T})
+    tz_val = convert(T, tz)
 
-    densm = d0
+    densm = convert(T, d0)
     if alt > zn2[1]
-        (xm == 0.0) && (return (tz, tz))
-        return (tz, densm)
+        (xm == 0.0) && (return (tz_val, tz_val))
+        return (tz_val, densm)
     end
     # STRATOSPHERE/MESOSPHERE TEMPERATURE
     z = max(alt, zn2[mn2])
@@ -39,13 +44,13 @@ function _densm(
     yd2 = -tgn2[2] / (t2 * t2) * zgdif * ((re + z2) / (re + z1))^2
 
     # Calculate spline coefficients
-    y2out = zeros(length(xs))
+    y2out = zeros(MVector{10, T})
     _spline!(y2out, xs, ys, mn, yd1, yd2)
     x = zg / zgdif
     y = _splint(xs, ys, y2out, mn, x)
 
     # Temperature at altitude
-    tz = 1.0 / y
+    tz_val = 1.0 / y
 
     if xm != 0
         # Calculate stratospheric/mesosphere density
@@ -54,15 +59,15 @@ function _densm(
 
         # Integrate temperature profile
         yi = _splini(xs, ys, y2out, mn, x)
-        expl = max(gamm * yi, 50.0)
+        expl = min(gamm * yi, convert(T, 50.0))
 
         # Density at altitude
-        densm = densm * (t1 / tz) * exp(-expl)
+        densm = densm * (t1 / tz_val) * exp(-expl)
     end
 
-    if alt > zn3[1]
-        (xm == 0.0) && (return (tz, tz))
-        return (tz, densm)
+    if alt >= zn3[1]
+        (xm == 0.0) && (return (tz_val, tz_val))
+        return (tz_val, densm)
     end
 
     # Troposphere/stratosphere temperature
@@ -76,7 +81,7 @@ function _densm(
     zgdif = zeta(z2, z1)
 
     # Set up spline nodes
-    y2out2 = zeros(mn)
+    y2out2 = zeros(MVector{10, T})
     for k in 1:mn
         xs[k] = zeta(zn3[k], z1) / zgdif
         ys[k] = 1.0 / tn3[k]
@@ -89,9 +94,9 @@ function _densm(
     y = _splint(xs, ys, y2out2, mn, x)
 
     # Temperature at altitude
-    tz = 1.0 / y
+    tz_val = 1.0 / y
     if xm == 0.0
-        return (tz, tz)
+        return (tz_val, tz_val)
     end
 
     # Calculate tropospheric/stratosphere density
@@ -100,12 +105,12 @@ function _densm(
 
     # Integrate temperature profile
     yi = _splini(xs, ys, y2out2, mn, x)
-    expl = max(gamm * yi, 50.0)
+    expl = min(gamm * yi, convert(T, 50.0))
 
     # Density at altitude
-    densm = densm * (t1 / tz) * exp(-expl)
-    (xm == 0) && (densm = tz)
-    return (tz, densm)
+    densm = densm * (t1 / tz_val) * exp(-expl)
+    (xm == 0) && (densm = tz_val)
+    return (tz_val, densm)
 end
 
 """
@@ -127,13 +132,17 @@ function _densu!(
     #is a float so I don't think will end up mutating and the current method of
     #using it as a local variable that mutates should be fine
     zeta(zz, zl) = (zz - zl) * (re + zl) / (re + zz)
-    xs = MVector{5}(zeros(5))
-    ys = MVector{5}(zeros(5))
-    y2out = zeros(mn1)
-    z1 = 1.0
-    zgdif = 1.0
-    x = 1.0
-    t1 = 1.0
+    T = promote_type(
+        Float64, typeof(alt), typeof(dlb), typeof(tinf), typeof(tlb),
+        typeof(tz), typeof(s2), eltype(tn1), typeof(re), typeof(gsurf),
+    )
+    xs = zeros(MVector{5, T})
+    ys = zeros(MVector{5, T})
+    y2out = zeros(MVector{5, T})
+    z1 = one(T)
+    zgdif = one(T)
+    x = one(T)
+    t1 = one(T)
     mn = mn1
 
 
@@ -197,7 +206,7 @@ function _densu!(
     gamma = xm * glb / (s2 * RGAS * tinf)
     expl = exp(-s2 * gamma * zg2)
     if expl > 50 || tt <= 0
-        expl = 50.0
+        expl = convert(T, 50.0)
     end
 
     # Density at altitude
@@ -216,7 +225,7 @@ function _densu!(
     yi = _splini(xs, ys, y2out, mn, x)
     expl = gamm * yi
     if expl > 50 || tz <= 0
-        expl = 50.0
+        expl = convert(T, 50.0)
     end
 
     # Density at altitude
@@ -231,18 +240,14 @@ end
 
 VERSION OF GLOBE FOR LOWER ATMOSPHERE 10/26/99
 """
-function _glob7s(p, input::OplMsis_Input, lpoly::LPOLY)
+function _glob7s(p, input::OplMsis_Input{T}, lpoly::LPOLY{T}) where {T<:Real}
     PSET = 2.0
 
-    if p[100] == 0.0
-        # this might throw an error, trying to change a static value
-        p[100] = PSET
-    end
-    if p[100] != PSET
+    if p[100] != 0.0 && p[100] != PSET
         error("Wrong parameter set for GLOB7S")
     end
 
-    t = zeros(14)
+    t = zeros(MVector{14, T})
 
     CD14 = cos(DR * (lpoly.DAY - p[14]))
     CD18 = cos(2.0 * DR * (lpoly.DAY - p[18]))
@@ -309,12 +314,12 @@ function _glob7s(p, input::OplMsis_Input, lpoly::LPOLY)
     end
 
     # Magnetic activity
-    if input.switches.SW == 1
+    if input.switches.SW[9] == 1
         t[9] = lpoly.APDF * (
             p[33] +
                 p[46] * lpoly.PLG[3, 1] * input.switches.SWC[2]
         )
-    elseif input.switches.SW == -1
+    elseif input.switches.SW[9] == -1
         t[9] = p[51] * lpoly.APT[1] +
             p[97] * lpoly.PLG[3, 1] * lpoly.APT[1] * input.switches.SWC[2]
 
@@ -342,7 +347,7 @@ function _glob7s(p, input::OplMsis_Input, lpoly::LPOLY)
         )
     end
 
-    tt = 0.0
+    tt = zero(T)
     for i in 1:14
         tt += abs(input.switches.SW[i]) * t[i]
     end
@@ -404,17 +409,19 @@ end
 CALCULATE G(L) FUNCTION 
 Upper Thermosphere Parameters
 """
-function _globe7!(input::OplMsis_Input, p, lpoly::LPOLY)
+function _globe7!(input::OplMsis_Input{T}, p, lpoly::LPOLY{T}) where {T<:Real}
     HR = 0.2618
     SR = 7.2722e-5
     NSW = 14
-    t = zeros(15)
+    t = zeros(MVector{15, T})
+
+    p25 = p[25] < 1.0e-4 ? 1.0e-4 : p[25]
 
     # 3 hr Magnetic activity functions
     # EQ A24d
     G0(A) = (
         A - 4.0 + (p[26] - 1.0) *
-            (A - 4.0 + (exp(-abs(p[25]) * (A - 4.0)) - 1.0) / abs(p[25]))
+            (A - 4.0 + (exp(-p25 * (A - 4.0)) - 1.0) / p25)
     )
 
     # EQ A24c
@@ -430,12 +437,7 @@ function _globe7!(input::OplMsis_Input, p, lpoly::LPOLY)
         )
     ) / SUMEX(EX)
 
-    if input.switches.SW[9] > 0
-        SW9 = 1
-    end
-    if input.switches.SW[9] < 0
-        SW9 = -1
-    end
+    SW9 = (input.switches.SW[9] < 0 || input.ap isa AbstractVector) ? -1 : 1
 
 
     CD14 = cos(DR * (lpoly.DAY - p[14]))
@@ -548,9 +550,6 @@ function _globe7!(input::OplMsis_Input, p, lpoly::LPOLY)
                 0.99999,
                 exp(-10800.0 * abs(p[52]) / (1.0 + p[139] * (45.0 - abs(input.lat))))
             )
-            if p[25] < 1.0e-4
-                p[25] = 1.0e-4
-            end
 
             lpoly.APT[1] = SG0(exp1)
 
@@ -573,7 +572,7 @@ function _globe7!(input::OplMsis_Input, p, lpoly::LPOLY)
     end
 
     if input.switches.SW[10] == 0
-        Tinf = p[31]
+        Tinf = convert(T, p[31])
         for i in 1:NSW
             Tinf += abs(input.switches.SW[i]) * t[i]
         end
@@ -648,7 +647,7 @@ function _globe7!(input::OplMsis_Input, p, lpoly::LPOLY)
         end
     end
 
-    Tinf = p[31]
+    Tinf = convert(T, p[31])
     for i in 1:NSW
         Tinf += abs(input.switches.SW[i]) * t[i]
     end
