@@ -1,4 +1,3 @@
-export getF107
 function getF107(jd::JulianDate)
     mjd = _get_base_mjd(jd)
     if mjd < MIN_SW
@@ -11,10 +10,9 @@ function getF107(jd::JulianDate)
     if mjd > MAX_SW
         return SW[MAX_SW].f107
     end
-    return 0
+    return 0.0
 end
 
-export getF107a
 function getF107a(jd::JulianDate)
     mjd = _get_base_mjd(jd)
     if mjd < MIN_SW
@@ -27,10 +25,9 @@ function getF107a(jd::JulianDate)
     if mjd > MAX_SW
         return SW[MAX_SW].f107a
     end
-    return 0
+    return 0.0
 end
 
-export getApAvg
 function getApAvg(jd::JulianDate)
     mjd = _get_base_mjd(jd)
     if mjd < MIN_SW
@@ -43,15 +40,12 @@ function getApAvg(jd::JulianDate)
     if mjd > MAX_SW
         return SW[MAX_SW].ap_avg
     end
-    return 0
+    return 0.0
 end
 # getAp
 
-export getAp
 function getAp(jd::JulianDate)
-    usejd = jd isa JDate ?
-        sum(jdate_to_mjdate(jd).epoch) :
-        sum(deepcopy(jd).epoch)
+    usejd = sum(_to_mjdate(jd).epoch)
 
     basemjd = floor(Int, usejd)
     frac = usejd - basemjd
@@ -67,10 +61,10 @@ function getAp(jd::JulianDate)
     if basemjd > MAX_SW
         return SW[MAX_SW].ap[rfrac]
     end
+    return 0.0
 end
 # getApInput
 
-export getApInput
 function getApInput(jd::JulianDate)
     #=
     From the original Fortran, returns:
@@ -86,11 +80,10 @@ function getApInput(jd::JulianDate)
     C                    TO CURRENT TIME
     =#
 
-    usejd = jd isa JDate ?
-        sum(jdate_to_mjdate(jd).epoch) :
-        sum(deepcopy(jd).epoch)
+    usejd = sum(_to_mjdate(jd).epoch)
 
-    basemjd = Int(floor(usejd))
+    basemjd = floor(Int, usejd)
+    frac = usejd - basemjd
 
     if basemjd < MIN_SW + 3
         error("Invalid date, no data prior to 1957")
@@ -100,26 +93,43 @@ function getApInput(jd::JulianDate)
         basemjd = MAX_SW
     end
 
-    frac = usejd - basemjd
     rfrac = floor(Int, frac * 8) + 1
-
-
     rfrac += 24
-    fullList = [
-        SW[basemjd - 3].ap;
-        SW[basemjd - 2].ap;
-        SW[basemjd - 1].ap;
-        SW[basemjd].ap;
-    ]
+
+    ap0 = SW[basemjd].ap
+    ap1 = SW[basemjd - 1].ap
+    ap2 = SW[basemjd - 2].ap
+    ap3 = SW[basemjd - 3].ap
+
+    @inline function _ap_at(idx::Int)
+        if idx > 24
+            return ap0[idx - 24]
+        elseif idx > 16
+            return ap1[idx - 16]
+        elseif idx > 8
+            return ap2[idx - 8]
+        else
+            return ap3[idx]
+        end
+    end
+
+    avg12_33 = (
+        _ap_at(rfrac - 4) + _ap_at(rfrac - 5) + _ap_at(rfrac - 6) + _ap_at(rfrac - 7) +
+            _ap_at(rfrac - 8) + _ap_at(rfrac - 9) + _ap_at(rfrac - 10) + _ap_at(rfrac - 11)
+    ) / 8.0
+    avg36_57 = (
+        _ap_at(rfrac - 12) + _ap_at(rfrac - 13) + _ap_at(rfrac - 14) + _ap_at(rfrac - 15) +
+            _ap_at(rfrac - 16) + _ap_at(rfrac - 17) + _ap_at(rfrac - 18) + _ap_at(rfrac - 19)
+    ) / 8.0
 
     apVec = @SVector [
         SW[basemjd].ap_avg,
-        fullList[rfrac],
-        fullList[rfrac - 1],
-        fullList[rfrac - 2],
-        fullList[rfrac - 3],
-        mean(fullList[(rfrac - 11):(rfrac - 4)]),
-        mean(fullList[(rfrac - 19):(rfrac - 12)]),
+        _ap_at(rfrac),
+        _ap_at(rfrac - 1),
+        _ap_at(rfrac - 2),
+        _ap_at(rfrac - 3),
+        avg12_33,
+        avg36_57,
     ]
 
     return apVec

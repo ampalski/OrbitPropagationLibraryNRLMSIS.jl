@@ -1,6 +1,6 @@
 name = "OrbitPropagationLibraryNRLMSIS"
 uuid = "13047893-382f-4339-b745-3678b5447bed"
-version = "0.1.0"
+version = "0.2.0"
 authors = ["Andrew Palski"]
 
 [deps]
@@ -13,9 +13,9 @@ StaticArrays = "90137ffa-7385-5640-81b9-e52037218182"
 Aqua = "0.8"
 FileIO = "1.17.1"
 JLD2 = "0.6.3"
-OrbitPropagationLibrarySOFA = "0.3.1"
-Test = "1.11"
+OrbitPropagationLibrarySOFA = "0.4"
 StaticArrays = "1.9.15"
+Test = "1.11"
 julia = "1.12"
 
 [extras]
@@ -24,3 +24,6 @@ Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 
 [targets]
 test = ["Aqua", "Test"]
+
+[workspace]
+projects = ["test"]

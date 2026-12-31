@@ -1,8 +1,8 @@
-function _get_base_mjd(jd::JDate)
-    return floor(Int, sum(jdate_to_mjdate(jd).epoch))
-end
-function _get_base_mjd(jd::MJDate)
-    return floor(Int, sum(jd.epoch))
+_to_mjdate(jd::JDate) = jdate_to_mjdate(jd)
+_to_mjdate(jd::MJDate) = jd
+
+function _get_base_mjd(jd::JulianDate)
+    return floor(Int, sum(_to_mjdate(jd).epoch))
 end
 
 # Borrowed from Statistics.jl
@@ -35,13 +35,13 @@ ADAPTED FROM NUMERICAL RECIPES BY PRESS ET AL
          >= 1E30 SIGNAL SIGNAL SECOND DERIVATIVE ZERO
 * Y2: OUTPUT ARRAY OF SECOND DERIVATIVES
 """
-function _spline!(y2, x, y, n::Int, yp1::Float64, ypn::Float64)
-    u = zeros(n)
+function _spline!(y2, x, y, n::Int, yp1::Real, ypn::Real, u)
+    T = eltype(y2)
     if yp1 > 0.99e30
-        y2[1] = 0.0
-        u[1] = 0.0
+        y2[1] = zero(T)
+        u[1] = zero(T)
     else
-        y2[1] = -0.5
+        y2[1] = convert(T, -0.5)
         u[1] = (3.0 / (x[2] - x[1])) * ((y[2] - y[1]) / (x[2] - x[1]) - yp1)
     end
     @inbounds for i in 2:(n - 1)
@@ -55,14 +55,12 @@ function _spline!(y2, x, y, n::Int, yp1::Float64, ypn::Float64)
             ) / (x[i + 1] - x[i - 1]) - sig * u[i - 1]
         ) / p
     end
-    # @info "y2 $y2"
-    # @info "u $u"
 
     if ypn > 0.99e30
-        qn = 0
-        un = 0
+        qn = zero(T)
+        un = zero(T)
     else
-        qn = 0.5
+        qn = convert(T, 0.5)
         un = (3.0 / (x[n] - x[n - 1])) * (
             ypn - (y[n] - y[n - 1]) /
                 (x[n] - x[n - 1])
@@ -74,6 +72,10 @@ function _spline!(y2, x, y, n::Int, yp1::Float64, ypn::Float64)
     end
 
     return nothing
+end
+
+function _spline!(y2, x, y, n::Int, yp1::Real, ypn::Real)
+    return _spline!(y2, x, y, n, yp1, ypn, zeros(eltype(y2), n))
 end
 
 """
@@ -122,7 +124,8 @@ INTEGRATE CUBIC SPLINE FUNCTION FROM XA(1) TO X
 * Y: OUTPUT VALUE
 """
 function _splini(xa, ya, y2a, n, x)
-    yi = 0.0
+    T = promote_type(Float64, eltype(xa), eltype(ya), eltype(y2a), typeof(x))
+    yi = zero(T)
     k_lo = 1
     k_hi = 2
     while x > xa[k_lo] && k_hi <= n
@@ -156,16 +159,17 @@ end
 O&O2 CHEMISTRY/DISSOCIATION CORRECTION FOR MSIS MODELS
 """
 function _ccor2(alt, r, h1, zh, h2)
+    T = promote_type(Float64, typeof(alt), typeof(r), typeof(h1), typeof(zh), typeof(h2))
     e1 = (alt - zh) / h1
     e2 = (alt - zh) / h2
     if e1 > 70 || e2 > 70
-        return 1.0
+        return one(T)
     elseif e1 < -70 && e2 < -70
-        return exp(r)
+        return convert(T, exp(r))
     end
     ex1 = exp(e1)
     ex2 = exp(e2)
-    return exp(r / (1.0 + 0.5 * (ex1 + ex2)))
+    return convert(T, exp(r / (1.0 + 0.5 * (ex1 + ex2))))
 end
 
 """
@@ -179,15 +183,16 @@ CHEMISTRY/DISSOCIATION CORRECTION FOR MSIS MODELS
 * ZH - altitude of 1/2 R
 """
 function _ccor(alt, r, h1, zh)
+    T = promote_type(Float64, typeof(alt), typeof(r), typeof(h1), typeof(zh))
     e = (alt - zh) / h1
     if e > 70
-        return 1.0
+        return one(T)
     elseif e < -70
-        return exp(r)
+        return convert(T, exp(r))
     end
 
     ex = exp(e)
-    return exp(r / (1.0 + ex))
+    return convert(T, exp(r / (1.0 + ex)))
 end
 
 """
@@ -205,21 +210,22 @@ TURBOPAUSE CORRECTION FOR MSIS MODELS
 *   DNET - combined density
 """
 function _dnet(dd, dm, zhm, xmm, xm)
+    T = promote_type(Float64, typeof(dd), typeof(dm), typeof(zhm), typeof(xmm), typeof(xm))
     a = zhm / (xmm - xm)
     if dm <= 0 || dd <= 0
         @warn "DNET LOG ERROR $dm $dd $xm"
         if dd == 0 && dm == 0
-            dd = 1
+            dd = one(T)
             #this might not be 1-1 with the original. if inputs are passed by
             #reference then this should change dd external to the call
         end
-        (dm == 0) && (return dd)
-        (dd == 0) && (return dm)
+        (dm == 0) && (return convert(T, dd))
+        (dd == 0) && (return convert(T, dm))
     end
     ylog = a * log(dm / dd)
-    (ylog < -10) && (return dd)
-    (ylog > 10) && (return dm)
-    return dd * (1.0 + exp(ylog))^(1.0 / a)
+    (ylog < -10) && (return convert(T, dd))
+    (ylog > 10) && (return convert(T, dm))
+    return convert(T, dd * (1.0 + exp(ylog))^(1.0 / a))
 end
 
 """
@@ -234,13 +240,13 @@ function _scalh(alt, xm, temp, gsurf, re)
 end
 
 """
-    (gv, rEff) = _glatf(lat::Float64)
+    _glatf!(parmb, lat)
       SUBROUTINE GLATF(LAT,GV,REFF)
 
 CALCULATE LATITUDE VARIABLE GRAVITY (GV) AND EFFECTIVE
 RADIUS (REFF)
 """
-function _glatf!(parmb::PARMB, lat::Float64)
+function _glatf!(parmb::PARMB, lat::Real)
     c2 = cos(2.0 * DGTR * lat)
     parmb.GSURF = 980.616 * (1.0 - 0.0026373 * c2)
     parmb.RE = 2.0 * parmb.GSURF / (3.085462e-6 + 2.27e-9 * c2) * 1.0e-5

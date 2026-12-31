@@ -5,6 +5,8 @@ using Aqua
 
 const tests = [
     "nasa",
+    "interfaces",
+    "autodiff",
     "aqua",
 ]
 @testset "OrbitPropagationLibraryNRLMSIS.jl" begin

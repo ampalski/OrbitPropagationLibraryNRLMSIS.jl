@@ -18,42 +18,96 @@ SWITCHES: The following is for test and special purposes:
          20 - ALL TN2 VAR           21 - ALL NLB VAR
          22 - ALL TN3 VAR           23 - TURBO SCALE HEIGHT VAR
 =#
-export OplMsis_Switches
 mutable struct OplMsis_Switches
     SW::MVector{25, Int}
     SWC::MVector{25, Int}
     IMR::Bool
 end
 
-export getMsisSwitches
 """
     switches = getMsisSwitches(; SW=SA[ones(Int, 25)...], SA[ones(Int, 25)...])
 
 Return a switches struct to control execution of the model.
 """
 function getMsisSwitches(;
-        SW = MVector{25}(ones(Int, 25)),
-        SWC = MVector{25}(ones(Int, 25)),
+        SW = ones(MVector{25, Int}),
+        SWC = ones(MVector{25, Int}),
         IMR = true,
     )
     return OplMsis_Switches(SW, SWC, IMR)
 end
 
-export OplMsis_Input
-mutable struct OplMsis_Input
+const _DEFAULT_SWITCHES = getMsisSwitches()
+
+mutable struct OplMsis_Input{T<:Real, AP<:Union{T, SVector{7, T}}}
     iyd::Int # day of the year, integer between 1 and 365(366)
-    sec::Float64 # Number of seconds into the current day (UT)
-    alt::Float64 # Altitude, in km
-    lat::Float64 # Geodetic Latitude, in radians
-    long::Float64 # Longitude, in radians
-    stl::Float64 # Local apparent satellite time
-    f107a::Float64 # 81 day centered average of F10.7 flux data
-    f107::Float64 # Daily F10.7 flux for previous day
-    ap::Union{Float64, SVector{7, Float64}} # magnetic index (daily)
-    # or, when SW[9] = -1.0, the input Ap array
+    sec::T # Number of seconds into the current day (UT)
+    alt::T # Altitude, in km
+    lat::T # Geodetic Latitude, in degrees
+    long::T # Longitude, in degrees
+    stl::T # Local apparent solar time
+    f107a::T # 81 day centered average of F10.7 flux data
+    f107::T # Daily F10.7 flux for previous day
+    ap::AP # magnetic index (daily) or, when SW[9] = -1, the input Ap array
     mass::Int # mass number -- only density for selected gas is calculated.
     # 0 for temperature, 48 for all
     switches::OplMsis_Switches
+
+    function OplMsis_Input{T, AP}(
+            iyd::Int,
+            sec::T,
+            alt::T,
+            lat::T,
+            long::T,
+            stl::T,
+            f107a::T,
+            f107::T,
+            ap::AP,
+            mass::Int,
+            switches::OplMsis_Switches,
+        ) where {T<:Real, AP<:Union{T, SVector{7, T}}}
+        return new{T, AP}(
+            iyd, sec, alt, lat, long, stl, f107a, f107, ap, mass, switches
+        )
+    end
+end
+
+function OplMsis_Input(
+        iyd::Int,
+        sec::Real,
+        alt::Real,
+        lat::Real,
+        long::Real,
+        stl::Real,
+        f107a::Real,
+        f107::Real,
+        ap::Union{Real, AbstractVector{<:Real}},
+        mass::Int,
+        switches::OplMsis_Switches,
+    )
+    if ap isa AbstractVector && length(ap) != 7
+        throw(ArgumentError("ap vector must have length 7, got $(length(ap))"))
+    end
+    T = promote_type(
+        Float64,
+        typeof(sec), typeof(alt), typeof(lat), typeof(long),
+        typeof(stl), typeof(f107a), typeof(f107),
+        ap isa AbstractVector ? eltype(ap) : typeof(ap),
+    )
+    ap_T = ap isa AbstractVector ? SVector{7, T}(ap) : convert(T, ap)
+    return OplMsis_Input{T, typeof(ap_T)}(
+        iyd,
+        convert(T, sec),
+        convert(T, alt),
+        convert(T, lat),
+        convert(T, long),
+        convert(T, stl),
+        convert(T, f107a),
+        convert(T, f107),
+        ap_T,
+        mass,
+        switches,
+    )
 end
 
 #=
@@ -95,19 +149,18 @@ NOTES ON INPUT VARIABLES:
    to the 10.7 cm radio flux at the actual distance of the Earth
    from the Sun rather than the radio flux at 1 AU.
 =#
-export getMsisInput
 function getMsisInput(
         jd::JulianDate,
-        alt::Float64,
-        lat::Float64,
-        long::Float64;
+        alt::Real,
+        lat::Real,
+        long::Real;
         mass::Int = 48,
         switches::OplMsis_Switches = getMsisSwitches(),
     )
     jd = convert_jd(jd, :UT1)
     datevec = jdate2datevec(jd)
-    mjd = jdate_to_mjdate(jd)
-    _, mjd0 = datevec2jdate([datevec[1], 1, 1, 0, 0, 0], system = :UT1)
+    mjd = _to_mjdate(jd)
+    _, mjd0 = datevec2jdate(SA[floor(Int, datevec[1]), 1, 1, 0, 0, 0], system = :UT1)
     mjd_sum = sum(mjd.epoch)
     mjd0_sum = sum(mjd0.epoch)
 
@@ -136,7 +189,6 @@ function getMsisInput(
     return input
 end
 
-export gtd7d!
 """
     gtd7d!(output, input)
 
@@ -159,9 +211,13 @@ NRLMSISE-00
 # Outputs (in place)
 - `output::OplMsis_Output`: Output struct, best constructed with `getMsisOutput`
 """
-function gtd7d!(output::OplMsis_Output, input::OplMsis_Input)
+function gtd7d!(
+        output::OplMsis_Output,
+        input::OplMsis_Input{T},
+        ws::OplMsis_Workspace{T} = getMsisWorkspace(T),
+    ) where {T<:Real}
 
-    gtd7!(output, input)
+    gtd7!(output, input, ws)
     if input.mass == 48
         output.D[6] = 1.66e-24 *
             (
@@ -299,7 +355,6 @@ NOTES ON OUTPUT VARIABLES:
 
    To get current values of SW: CALL TRETRV(SW)
 =#
-export gtd7!
 """
     gtd7!(output, input)
 
@@ -311,54 +366,38 @@ export gtd7!
 # Outputs (in place)
 - `output::OplMsis_Output`: Output struct, best constructed with `getMsisOutput`
 """
-function gtd7!(output::OplMsis_Output, input::OplMsis_Input)
+function gtd7!(
+        output::OplMsis_Output,
+        input::OplMsis_Input{T},
+        ws::OplMsis_Workspace{T} = getMsisWorkspace(T),
+    ) where {T<:Real}
     MN3 = 5
     ZN3 = SA[32.5, 20.0, 15.0, 10.0, 0.0]
     MN2 = 4
     ZN2 = SA[72.5, 55.0, 45.0, 32.5]
     ZMIX = 62.5
 
-    gts3c = GTS3C(
-        0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
-        0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
-    )
-    meso7 = MESO7(
-        MVector{5}(zeros(5)), MVector{4}(zeros(4)),
-        MVector{5}(zeros(5)), MVector{2}(zeros(2)),
-        MVector{2}(zeros(2)), MVector{2}(zeros(2)),
-    )
-    dmix = DMIX(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
-    lpoly = LPOLY(
-        zeros(9, 4), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
-        0.0, 0.0, 0.0, 0.0, 0.0, zeros(4), 0.0
-    )
-    parmb = PARMB(0.0, 0.0)
+    meso7 = ws.meso7
+    dmix = ws.dmix
+    lpoly = ws.lpoly
+    parmb = ws.parmb
 
     # Latitude variation of gravity (none for SW[2] = 0)
-    xlat = input.lat
-    if input.switches.SW[2] == 0
-        xlat = 45.0
-    end
+    xlat = input.switches.SW[2] == 0 ? convert(T, 45.0) : input.lat
     _glatf!(parmb, xlat)
     xmm = PDM[5, 3]
 
     # Thermosphere/mesosphere (above zn2[1])
+    altt = max(input.alt, convert(T, ZN2[1]))
+    mss = (input.alt < ZMIX && input.mass > 0) ? 28 : input.mass
 
-    # Only calculate N2 in thermosphere if alt in mixed region
-    if input.alt < ZMIX && input.mass > 0
-        mss = 28
-    end
+    ds, ts = gts7!(input, ws, altt, mss)
+    DM28M = input.switches.IMR ? dmix.DM28 * 1.0e6 : dmix.DM28
 
-    # Only calculate thermosphere if altitude above zn2[1] in mesosphere
-    if input.alt > ZN2[1]
-        ds, ts = gts7!(input, gts3c, meso7, dmix, lpoly, parmb)
-
-        # if input.switches.IMR == 1
-        #     DM28M = dmix.DM28 * 1.0e6
-        # end
-        output.T[1] = ts[1]
-        output.T[2] = ts[2]
-        for i in 1:9
+    output.T[1] = ts[1]
+    output.T[2] = ts[2]
+    if input.alt >= ZN2[1]
+        @inbounds for i in 1:9
             output.D[i] = ds[i]
         end
         return nothing
@@ -377,7 +416,7 @@ function gtd7!(output::OplMsis_Output, input::OplMsis_Input)
     meso7.TN2[4] = PMA[1, 3] * PAVGM[3] /
         (
         1.0 - input.switches.SW[20] * input.switches.SW[22] *
-            _glob7s(view(PMA, :, 2), input, lpoly)
+            _glob7s(view(PMA, :, 3), input, lpoly)
     )
     meso7.TGN2[2] = PAVGM[9] * PMA[1, 10] * (
         1.0 + input.switches.SW[20] * input.switches.SW[22] *
@@ -385,11 +424,10 @@ function gtd7!(output::OplMsis_Output, input::OplMsis_Input)
     ) * meso7.TN2[4]^2 / (PMA[1, 3] * PAVGM[3])^2
     meso7.TN3[1] = meso7.TN2[4]
 
-    # Lower stratospher and troposphere
+    # Lower stratosphere and troposphere
     #     Temperature at nodes and gradients at end nodes
     #     Inverse temperature a linear function of spherical harmonics
-    #     Only calculate nodes if input changed
-    if !(input.alt > ZN3[1])
+    if input.alt < ZN3[1]
         meso7.TGN3[1] = meso7.TGN2[2]
         meso7.TN3[2] = PMA[1, 4] * PAVGM[4] /
             (1.0 - input.switches.SW[22] * _glob7s(view(PMA, :, 4), input, lpoly))
@@ -400,21 +438,21 @@ function gtd7!(output::OplMsis_Output, input::OplMsis_Input)
         meso7.TN3[5] = PMA[1, 7] * PAVGM[7] /
             (1.0 - input.switches.SW[22] * _glob7s(view(PMA, :, 7), input, lpoly))
         meso7.TGN3[2] = PMA[1, 8] * PAVGM[8] *
-            (1.0 - input.switches.SW[22] * _glob7s(view(PMA, :, 8), input, lpoly)) *
+            (1.0 + input.switches.SW[22] * _glob7s(view(PMA, :, 8), input, lpoly)) *
             meso7.TN3[5]^2 / (PMA[1, 7] * PAVGM[7])^2
     end
 
     if input.mass == 0
-        tz, dd = _densm(
+        tz, _ = _densm(
             input.alt, 1.0, 0.0, 0.0, MN3, ZN3, meso7.TN3,
-            meso7.TGN3, MN2, ZN2, meso7.TN2, meso7.TGN2, parmb.RE, parmb.GSURF
+            meso7.TGN3, MN2, ZN2, meso7.TN2, meso7.TGN2, parmb.RE, parmb.GSURF, ws
         )
         output.T[2] = tz
-        return
+        return nothing
     end
 
     # Linear transition to full mixing below ZN2[1]
-    DMC = 0.0
+    DMC = zero(T)
     if input.alt > ZMIX
         DMC = 1.0 - (ZN2[1] - input.alt) / (ZN2[1] - ZMIX)
     end
@@ -424,7 +462,7 @@ function gtd7!(output::OplMsis_Output, input::OplMsis_Input)
     DMR = ds[3] / DM28M - 1.0
     tz, output.D[3] = _densm(
         input.alt, DM28M, xmm, 0.0, MN3, ZN3, meso7.TN3,
-        meso7.TGN3, MN2, ZN2, meso7.TN2, meso7.TGN2
+        meso7.TGN3, MN2, ZN2, meso7.TN2, meso7.TGN2, parmb.RE, parmb.GSURF, ws
     )
     output.D[3] = output.D[3] * (1.0 + DMR * DMC)
 
@@ -469,10 +507,11 @@ function gtd7!(output::OplMsis_Output, input::OplMsis_Input)
                 40.0 * output.D[5] +
                 output.D[7] + 14.0 * output.D[8]
         )
-        if input.switches.IMR == 1
+        if input.switches.IMR
             output.D[6] /= 1000.0
         end
     end
+    output.T[2] = tz
 
     return nothing
 end
@@ -489,45 +528,49 @@ Thermospheric portion of NRLMSISE-00
 
 """
 function gts7!(
-        input::OplMsis_Input,
-        gts3c::GTS3C,
-        meso7::MESO7,
-        dmix::DMIX,
-        lpoly::LPOLY,
-        parmb::PARMB,
-    )
+        input::OplMsis_Input{RT},
+        ws::OplMsis_Workspace{RT},
+        alt_eval::RT = input.alt,
+        mass_eval::Int = input.mass,
+    ) where {RT<:Real}
+    gts3c = ws.gts3c
+    meso7 = ws.meso7
+    dmix = ws.dmix
+    lpoly = ws.lpoly
+    parmb = ws.parmb
+
     MT = SA[48, 0, 4, 16, 28, 32, 40, 1, 49, 14, 17]
     ALTL = SA[200.0, 300.0, 160.0, 250.0, 240.0, 450.0, 320.0, 450.0]
     MN1 = 5
-    ZN1 = [120.0, 110, 100, 90, 72.5]
+    za = PDL[16, 2]
+    ZN1 = SA[za, 110.0, 100.0, 90.0, 72.5]
     DR = 1.72142e-2
     ALPHA = SA[-0.38, 0, 0, 0, 0.17, 0, -0.38, 0, 0]
-    D = MVector{9}(zeros(9))
-    T = MVector{2}(zeros(2))
-
-    za = PDL[16, 2]
-    ZN1[1] = za
+    D = ws.ds
+    T = ws.ts
+    fill!(D, zero(RT))
+    fill!(T, zero(RT))
 
     # Tinf variations not important below za or zn1[1]
     _setLpoly!(lpoly, input)
-    if input.alt > ZN1[1]
+    if alt_eval > ZN1[1]
         Tinf = PTM[1] * PT[1] * (
             1.0 + input.switches.SW[16] *
                 _globe7!(input, PT, lpoly)
         )
     else
-        Tinf = PTM[1] * PT[1]
+        Tinf = convert(RT, PTM[1] * PT[1])
     end
     T[1] = Tinf
 
     # Gradient variations not important below ZN1[5]
-    if input.alt > ZN1[5]
+    if alt_eval > ZN1[5]
         g0 = PTM[4] * PS[1] * (
             1.0 + input.switches.SW[19] *
                 _globe7!(input, PS, lpoly)
         )
     else
-        g0 = PTM[4] * PS[1]
+        g0 = convert(RT, PTM[4] * PS[1])
     end
 
     TLB = PTM[2] * (
@@ -539,7 +582,7 @@ function gts7!(
     # Lower thermosphere temp variations not significant for density above
     # 300 km
 
-    if input.alt < 300
+    if alt_eval < 300
         meso7.TN1[2] = PTM[7] * PTL[1, 1] /
             (1.0 - input.switches.SW[18] * _glob7s(view(PTL, :, 1), input, lpoly))
         meso7.TN1[3] = PTM[3] * PTL[1, 2] /
@@ -563,13 +606,12 @@ function gts7!(
             (PTM[5] * PTL[1, 4])^2
     end
 
-    if input.mass == 0
-        if input.switches.IMR
-            for i in 1:9
-                D[i] *= 1.0e6
-            end
-            D[6] /= 1000
-        end
+    if mass_eval == 0
+        z = abs(alt_eval)
+        T[2], _ = _densu!(
+            z, 1.0, Tinf, TLB, 0.0, 0.0, T[2], PTM[6], gts3c.S,
+            MN1, ZN1, meso7.TN1, meso7.TGN1, parmb.RE, parmb.GSURF, ws
+        )
         return (D, T)
     end
 
@@ -585,11 +627,11 @@ function gts7!(
 
     T[1] = Tinf
     xmm = PDM[5, 3]
-    z = input.alt
+    z = alt_eval
 
     skip = 0
     for j in 1:11
-        if input.mass == MT[j]
+        if mass_eval == MT[j]
             skip = j
             break
         end
@@ -606,13 +648,13 @@ function gts7!(
     # NOTE: Skip here is `J` in the original, for the GOTO between 17 & 20.
 
     # N2 Density
-    if !(z > ALTL[6] && input.mass != 28 && input.mass != 48)
+    if !(z > ALTL[6] && mass_eval != 28 && mass_eval != 48)
         # Diffusive dnesity at Zlb
         gts3c.DB28 = PDM[1, 3] * exp(G28) * PD[1, 3]
         # Diffusive density at Alt
         T[2], D[3] = _densu!(
             z, gts3c.DB28, Tinf, TLB, 28.0, ALPHA[3], T[2], PTM[6], gts3c.S,
-            MN1, ZN1, meso7.TN1, meso7.TGN1, parmb.RE, parmb.GSURF
+            MN1, ZN1, meso7.TN1, meso7.TGN1, parmb.RE, parmb.GSURF, ws
         )
         gts3c.DD = D[3]
         # Turbopause
@@ -622,14 +664,14 @@ function gts7!(
         # Mixed density at Zlb
         tz, B28 = _densu!(
             ZH28, gts3c.DB28, Tinf, TLB, XMD, ALPHA[3] - 1, 0.0, PTM[6], gts3c.S,
-            MN1, ZN1, meso7.TN1, meso7.TGN1, parmb.RE, parmb.GSURF
+            MN1, ZN1, meso7.TN1, meso7.TGN1, parmb.RE, parmb.GSURF, ws
         )
 
         if !(z > ALTL[3] || input.switches.SW[15] == 0)
             # Mixed density at altitude
             tz, dmix.DM28 = _densu!(
                 z, B28, Tinf, TLB, xmm, ALPHA[3], tz, PTM[6], gts3c.S,
-                MN1, ZN1, meso7.TN1, meso7.TGN1, parmb.RE, parmb.GSURF
+                MN1, ZN1, meso7.TN1, meso7.TGN1, parmb.RE, parmb.GSURF, ws
             )
             # Net density at altitude
             D[3] = _dnet(D[3], dmix.DM28, ZHM28, xmm, 28.0)
@@ -649,7 +691,7 @@ function gts7!(
         # Diffusive density at altitude
         T[2], D[1] = _densu!(
             z, gts3c.DB04, Tinf, TLB, 4.0, ALPHA[1], T[2], PTM[6], gts3c.S,
-            MN1, ZN1, meso7.TN1, meso7.TGN1, parmb.RE, parmb.GSURF
+            MN1, ZN1, meso7.TN1, meso7.TGN1, parmb.RE, parmb.GSURF, ws
         )
         gts3c.DD = D[1]
 
@@ -660,12 +702,12 @@ function gts7!(
             T[2], B04 = _densu!(
                 ZH04, gts3c.DB04, Tinf, TLB, 4.0 - xmm, ALPHA[1] - 1.0, T[2],
                 PTM[6], gts3c.S,
-                MN1, ZN1, meso7.TN1, meso7.TGN1, parmb.RE, parmb.GSURF
+                MN1, ZN1, meso7.TN1, meso7.TGN1, parmb.RE, parmb.GSURF, ws
             )
             # Mixed density at Alt
             T[2], DM04 = _densu!(
                 z, B04, Tinf, TLB, xmm, 0.0, T[2], PTM[6], gts3c.S,
-                MN1, ZN1, meso7.TN1, meso7.TGN1, parmb.RE, parmb.GSURF
+                MN1, ZN1, meso7.TN1, meso7.TGN1, parmb.RE, parmb.GSURF, ws
             )
             ZHM04 = ZHM28
 
@@ -689,7 +731,7 @@ function gts7!(
             # return (D, T)
         end
 
-        if input.mass != 48
+        if mass_eval != 48
             if input.switches.IMR
                 for i in 1:9
                     D[i] *= 1.0e6
@@ -700,7 +742,7 @@ function gts7!(
         end
     end
     #  GO TO (20,50,20,25,90,35,40,45,25,48,46),  J
-    o_included = [1, 3, 4, 9]
+    o_included = (1, 3, 4, 9)
     if skip in o_included
         # O Density
 
@@ -713,7 +755,7 @@ function gts7!(
         # Diffusive density at Alt
         T[2], D[2] = _densu!(
             z, gts3c.DB16, Tinf, TLB, 16.0, ALPHA[2], T[2], PTM[6], gts3c.S,
-            MN1, ZN1, meso7.TN1, meso7.TGN1, parmb.RE, parmb.GSURF
+            MN1, ZN1, meso7.TN1, meso7.TGN1, parmb.RE, parmb.GSURF, ws
         )
         gts3c.DD = D[2]
 
@@ -725,12 +767,12 @@ function gts7!(
             T[2], B16 = _densu!(
                 ZH16, gts3c.DB16, Tinf, TLB, 16 - xmm, ALPHA[2] - 1.0, T[2],
                 PTM[6], gts3c.S,
-                MN1, ZN1, meso7.TN1, meso7.TGN1, parmb.RE, parmb.GSURF
+                MN1, ZN1, meso7.TN1, meso7.TGN1, parmb.RE, parmb.GSURF, ws
             )
             # Mixed density at Alt
             T[2], DM16 = _densu!(
                 z, B16, Tinf, TLB, xmm, 0.0, T[2], PTM[6], gts3c.S,
-                MN1, ZN1, meso7.TN1, meso7.TGN1, parmb.RE, parmb.GSURF
+                MN1, ZN1, meso7.TN1, meso7.TGN1, parmb.RE, parmb.GSURF, ws
             )
             ZHM16 = ZHM28
             # Net density at Alt
@@ -751,7 +793,7 @@ function gts7!(
             # Net density corrected at Alt
             D[2] = D[2] * _ccor(z, RC16, HCC16, ZCC16)
         end
-        if input.mass != 48 && input.mass != 49
+        if mass_eval != 48 && mass_eval != 49
             if input.switches.IMR
                 for i in 1:9
                     D[i] *= 1.0e6
@@ -763,7 +805,7 @@ function gts7!(
     end
     #  GO TO (20,50,20,25,90,35,40,45,25,48,46),  J
     # O2
-    o2_included = [1, 3, 4, 6, 9]
+    o2_included = (1, 3, 4, 6, 9)
     if skip in o2_included
         # Density variation factor at Zlb
         G32 = input.switches.SW[21] *
@@ -775,16 +817,16 @@ function gts7!(
         # Diffusive density at Alt
         T[2], D[4] = _densu!(
             z, gts3c.DB32, Tinf, TLB, 32.0, ALPHA[4], T[2], PTM[6], gts3c.S,
-            MN1, ZN1, meso7.TN1, meso7.TGN1, parmb.RE, parmb.GSURF
+            MN1, ZN1, meso7.TN1, meso7.TGN1, parmb.RE, parmb.GSURF, ws
         )
-        if input.mass == 49
+        if mass_eval == 49
             gts3c.DD += 2.0 * D[4]
         else
             gts3c.DD = D[4]
         end
 
         if input.switches.SW[15] == 0
-            if input.mass != 48
+            if mass_eval != 48
                 if input.switches.IMR
                     for i in 1:9
                         D[i] *= 1.0e6
@@ -803,13 +845,13 @@ function gts7!(
             T[2], B32 = _densu!(
                 ZH32, gts3c.DB32, Tinf, TLB, 32.0 - xmm, ALPHA[4] - 1.0, T[2],
                 PTM[6], gts3c.S,
-                MN1, ZN1, meso7.TN1, meso7.TGN1, parmb.RE, parmb.GSURF
+                MN1, ZN1, meso7.TN1, meso7.TGN1, parmb.RE, parmb.GSURF, ws
             )
 
             # Mixed density at Alt
             T[2], DM32 = _densu!(
                 z, B32, Tinf, TLB, xmm, 0.0, T[2], PTM[6], gts3c.S,
-                MN1, ZN1, meso7.TN1, meso7.TGN1, parmb.RE, parmb.GSURF
+                MN1, ZN1, meso7.TN1, meso7.TGN1, parmb.RE, parmb.GSURF, ws
             )
             ZHM32 = ZHM28
 
@@ -833,7 +875,7 @@ function gts7!(
         # Net density corrected at Alt
         D[4] *= _ccor2(z, RC32, HCC32, ZCC32, HCC232)
 
-        if input.mass != 48
+        if mass_eval != 48
             if input.switches.IMR
                 for i in 1:9
                     D[i] *= 1.0e6
@@ -845,7 +887,7 @@ function gts7!(
     end
     #  GO TO (20,50,20,25,90,35,40,45,25,48,46),  J
     # AR
-    AR_included = [1, 3, 4, 6, 7, 9]
+    AR_included = (1, 3, 4, 6, 7, 9)
     if skip in AR_included
         # Density variation factor at Zlb
         G40 = input.switches.SW[21] *
@@ -857,7 +899,7 @@ function gts7!(
         # Diffusive density at Alt
         T[2], D[5] = _densu!(
             z, gts3c.DB40, Tinf, TLB, 40.0, ALPHA[5], T[2], PTM[6], gts3c.S,
-            MN1, ZN1, meso7.TN1, meso7.TGN1, parmb.RE, parmb.GSURF
+            MN1, ZN1, meso7.TN1, meso7.TGN1, parmb.RE, parmb.GSURF, ws
         )
 
         gts3c.DD = D[5]
@@ -870,13 +912,13 @@ function gts7!(
             T[2], B40 = _densu!(
                 ZH40, gts3c.DB40, Tinf, TLB, 40.0 - xmm, ALPHA[5] - 1.0, T[2],
                 PTM[6], gts3c.S,
-                MN1, ZN1, meso7.TN1, meso7.TGN1, parmb.RE, parmb.GSURF
+                MN1, ZN1, meso7.TN1, meso7.TGN1, parmb.RE, parmb.GSURF, ws
             )
 
             # Mixed density at Alt
             T[2], DM40 = _densu!(
                 z, B40, Tinf, TLB, xmm, 0.0, T[2], PTM[6], gts3c.S,
-                MN1, ZN1, meso7.TN1, meso7.TGN1, parmb.RE, parmb.GSURF
+                MN1, ZN1, meso7.TN1, meso7.TGN1, parmb.RE, parmb.GSURF, ws
             )
             ZHM40 = ZHM28
 
@@ -892,7 +934,7 @@ function gts7!(
             D[5] *= _ccor(z, gts3c.RL, HC40, ZC40)
 
         end
-        if input.mass != 48
+        if mass_eval != 48
             if input.switches.IMR
                 for i in 1:9
                     D[i] *= 1.0e6
@@ -906,7 +948,7 @@ function gts7!(
 
     #  GO TO (20,50,20,25,90,35,40,45,25,48,46),  J
     # Hydrogen
-    H_included = [1, 3, 4, 6, 7, 8, 9]
+    H_included = (1, 3, 4, 6, 7, 8, 9)
     if skip in H_included
         # Density variation factor at Zlb
         G1 = input.switches.SW[21] *
@@ -918,7 +960,7 @@ function gts7!(
         # Diffusive density at Alt
         T[2], D[7] = _densu!(
             z, gts3c.DB01, Tinf, TLB, 1.0, ALPHA[7], T[2], PTM[6], gts3c.S,
-            MN1, ZN1, meso7.TN1, meso7.TGN1, parmb.RE, parmb.GSURF
+            MN1, ZN1, meso7.TN1, meso7.TGN1, parmb.RE, parmb.GSURF, ws
         )
         gts3c.DD = D[7]
 
@@ -929,13 +971,13 @@ function gts7!(
             T[2], B01 = _densu!(
                 ZH01, gts3c.DB01, Tinf, TLB, 1.0 - xmm, ALPHA[7] - 1.0,
                 T[2], PTM[6], gts3c.S,
-                MN1, ZN1, meso7.TN1, meso7.TGN1, parmb.RE, parmb.GSURF
+                MN1, ZN1, meso7.TN1, meso7.TGN1, parmb.RE, parmb.GSURF, ws
             )
 
             # Mixed density at Alt
             T[2], DM01 = _densu!(
                 z, B01, Tinf, TLB, xmm, 0.0, T[2], PTM[6], gts3c.S,
-                MN1, ZN1, meso7.TN1, meso7.TGN1, parmb.RE, parmb.GSURF
+                MN1, ZN1, meso7.TN1, meso7.TGN1, parmb.RE, parmb.GSURF, ws
             )
             ZHM01 = ZHM28
 
@@ -956,7 +998,7 @@ function gts7!(
             # Net density corrected at Alt
             D[7] = D[7] * _ccor(z, RC01, HCC01, ZCC01)
         end
-        if input.mass != 48
+        if mass_eval != 48
             if input.switches.IMR
                 for i in 1:9
                     D[i] *= 1.0e6
@@ -969,7 +1011,7 @@ function gts7!(
     end
     #  GO TO (20,50,20,25,90,35,40,45,25,48,46),  J
     # Atomic Nitrogen
-    N_included = [1, 3, 4, 6, 7, 8, 9, 10]
+    N_included = (1, 3, 4, 6, 7, 8, 9, 10)
     if skip in N_included
         # Density variation factor at Zlb
         G14 = input.switches.SW[21] *
@@ -981,7 +1023,7 @@ function gts7!(
         # Diffusive density at Alt
         T[2], D[8] = _densu!(
             z, gts3c.DB14, Tinf, TLB, 14.0, ALPHA[8], T[2], PTM[6], gts3c.S,
-            MN1, ZN1, meso7.TN1, meso7.TGN1, parmb.RE, parmb.GSURF
+            MN1, ZN1, meso7.TN1, meso7.TGN1, parmb.RE, parmb.GSURF, ws
         )
         gts3c.DD = D[8]
 
@@ -993,13 +1035,13 @@ function gts7!(
             T[2], B14 = _densu!(
                 ZH14, gts3c.DB14, Tinf, TLB, 14.0 - xmm, ALPHA[8] - 1.0, T[2],
                 PTM[6], gts3c.S,
-                MN1, ZN1, meso7.TN1, meso7.TGN1, parmb.RE, parmb.GSURF
+                MN1, ZN1, meso7.TN1, meso7.TGN1, parmb.RE, parmb.GSURF, ws
             )
 
             # Mixed density at Alt
             T[2], DM14 = _densu!(
                 z, B14, Tinf, TLB, xmm, 0.0, T[2], PTM[6], gts3c.S,
-                MN1, ZN1, meso7.TN1, meso7.TGN1, parmb.RE, parmb.GSURF
+                MN1, ZN1, meso7.TN1, meso7.TGN1, parmb.RE, parmb.GSURF, ws
             )
             ZHM14 = ZHM28
 
@@ -1020,7 +1062,7 @@ function gts7!(
             # Net density corrected at Alt
             D[8] = D[8] * _ccor(z, RC14, HCC14, ZCC14)
         end
-        if input.mass != 48
+        if mass_eval != 48
             if input.switches.IMR
                 for i in 1:9
                     D[i] *= 1.0e6
@@ -1033,7 +1075,7 @@ function gts7!(
 
     #  GO TO (20,50,20,25,90,35,40,45,25,48,46),  J
     # AnomO
-    AnomO_included = [1, 3, 4, 6, 7, 8, 9, 10, 11]
+    AnomO_included = (1, 3, 4, 6, 7, 8, 9, 10, 11)
     if skip in AnomO_included
         G16H = input.switches.SW[21] *
             _globe7!(input, view(PD, :, 9), lpoly)
@@ -1041,13 +1083,13 @@ function gts7!(
         THO = PDM[10, 8] * PDL[7, 1]
         T2, gts3c.DD = _densu!(
             z, DB16H, THO, THO, 16.0, ALPHA[9], 0.0, PTM[6], gts3c.S,
-            MN1, ZN1, meso7.TN1, meso7.TGN1, parmb.RE, parmb.GSURF
+            MN1, ZN1, meso7.TN1, meso7.TGN1, parmb.RE, parmb.GSURF, ws
         )
         ZSHT = PDM[6, 8]
         ZMHO = PDM[5, 8]
         ZSHO = _scalh(ZMHO, 16.0, THO, parmb.GSURF, parmb.RE)
         D[9] = gts3c.DD * exp(-ZSHT / ZSHO * (exp(-(z - ZMHO) / ZSHT) - 1.0))
-        if input.mass != 48
+        if mass_eval != 48
             if input.switches.IMR
                 for i in 1:9
                     D[i] *= 1.0e6
